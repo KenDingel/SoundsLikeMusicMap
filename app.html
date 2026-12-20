@@ -1,0 +1,180 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Sounds Like</title>
+<style>
+  :root { --bg:#0d0f13; --panel:#151920; --line:#232a35; --fg:#e6eaf0; --dim:#8b95a5; --acc:#54d6ff; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:var(--bg); color:var(--fg); font:13px/1.45 ui-sans-serif,system-ui,Segoe UI,sans-serif;
+         height:100vh; display:grid; grid-template-columns:250px 1fr 320px; overflow:hidden; }
+  aside { background:var(--panel); border-right:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
+  #side2 { border-right:0; border-left:1px solid var(--line); }
+  h2 { font-size:11px; letter-spacing:.09em; text-transform:uppercase; color:var(--dim);
+       padding:12px 12px 8px; font-weight:600; }
+  input { width:calc(100% - 24px); margin:0 12px 10px; padding:7px 9px; background:#0a0c10;
+          border:1px solid var(--line); border-radius:6px; color:var(--fg); font:inherit; outline:none; }
+  input:focus { border-color:var(--acc); }
+  .scroll { overflow-y:auto; flex:1; padding-bottom:12px; }
+  .scroll::-webkit-scrollbar { width:8px } .scroll::-webkit-scrollbar-thumb { background:#2b3341; border-radius:4px }
+  .row { padding:5px 12px; cursor:pointer; display:flex; gap:8px; align-items:center; border-left:2px solid transparent; }
+  .row:hover { background:#1c2129; } .row.on { background:#1c2129; border-left-color:var(--acc); }
+  .dot { width:9px; height:9px; border-radius:50%; flex:0 0 auto; }
+  .row span:nth-child(2) { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .ct { color:var(--dim); font-variant-numeric:tabular-nums; font-size:11px; }
+  .id { color:#5a6474; font-size:10px; font-variant-numeric:tabular-nums; min-width:16px; text-align:right; }
+  main { position:relative; } canvas { display:block; width:100%; height:100%; cursor:crosshair; }
+  #tip { position:fixed; pointer-events:none; background:#000d; border:1px solid var(--line);
+         padding:5px 8px; border-radius:5px; font-size:12px; max-width:340px; display:none; z-index:9; }
+  #hint { position:absolute; left:12px; bottom:10px; color:var(--dim); font-size:11px; }
+  #sel { padding:0 12px 12px; }
+  #sel .name { font-weight:600; margin-bottom:2px; word-break:break-word; }
+  #sel .path { color:var(--dim); font-size:11px; word-break:break-all; margin-bottom:8px; }
+  audio { width:100%; margin-bottom:10px; filter:invert(.9) hue-rotate(180deg); }
+  .tag { display:inline-block; background:#1c2129; border:1px solid var(--line); border-radius:4px;
+         padding:1px 6px; margin:0 4px 4px 0; font-size:11px; }
+  .nb { padding:4px 12px; cursor:pointer; font-size:12px; display:flex; gap:8px; }
+  .nb:hover { background:#1c2129; } .nb b { color:var(--acc); font-weight:400; font-variant-numeric:tabular-nums; }
+  .nb span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #foot { color:#5a6474; font-size:10px; padding:8px 12px; border-top:1px solid var(--line); }
+</style>
+
+<aside>
+  <h2>Groups</h2>
+  <input id="q" placeholder="search tracks...">
+  <div class="scroll" id="clusters"></div>
+  <div id="foot">rename: <code>musicmap.py name &lt;id&gt; "Name"</code></div>
+</aside>
+
+<main>
+  <canvas id="cv"></canvas>
+  <div id="hint">scroll = zoom &nbsp; drag = pan &nbsp; click = play</div>
+</main>
+
+<aside id="side2">
+  <h2>Track</h2>
+  <div id="sel"><div class="path">click a dot on the map</div></div>
+  <h2 id="nbh" style="display:none">Sounds like</h2>
+  <div class="scroll" id="nbs"></div>
+</aside>
+
+<div id="tip"></div>
+
+<script>
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d'), tip = document.getElementById('tip');
+let T = [], C = [], sel = -1, hov = -1, focus = null, searching = false, hits = new Set();
+let view = { x:0, y:0, z:1 };
+
+const color = c => c < 0 ? '#40485a' : `hsl(${(c*137.508)%360} 62% 62%)`;
+const url = r => '/audio/' + r.split('/').map(encodeURIComponent).join('/');
+const mmss = s => { const t = Math.round(s); return `${t/60|0}:${String(t%60).padStart(2,'0')}`; };
+const esc = s => s.replace(/[<>&"']/g, m => ({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&#39;'}[m]));
+
+fetch('data/map.json').then(r => r.json()).then(d => {
+  T = d.tracks; C = d.clusters;
+  document.getElementById('clusters').innerHTML =
+    `<div class="row" data-c="all"><span class="dot" style="background:#889"></span><span>All tracks</span><span class="ct">${T.length}</span></div>` +
+    C.map(c => `<div class="row" data-c="${c.id}"><span class="dot" style="background:${color(c.id)}"></span><span>${esc(c.name)}</span><span class="id">#${c.id}</span><span class="ct">${c.n}</span></div>`).join('');
+  resize();
+});
+
+// ---- map ----------------------------------------------------------------
+function resize(){
+  const r = devicePixelRatio || 1, b = cv.getBoundingClientRect();
+  cv.width = b.width*r; cv.height = b.height*r; ctx.setTransform(r,0,0,r,0,0);
+  draw();
+}
+addEventListener('resize', resize);
+
+const px = t => [ (t.x - view.x) * view.z * cv.clientWidth * 0.9 + cv.clientWidth * 0.05,
+                  (t.y - view.y) * view.z * cv.clientHeight * 0.9 + cv.clientHeight * 0.05 ];
+
+function draw(){
+  ctx.clearRect(0,0,cv.clientWidth,cv.clientHeight);
+  const dim = focus !== null || searching;
+  for (let i=0;i<T.length;i++) {
+    const t = T[i], [x,y] = px(t);
+    if (x < -8 || y < -8 || x > cv.clientWidth+8 || y > cv.clientHeight+8) continue;
+    const lit = (focus === null || t.c === focus) && (!searching || hits.has(i));
+    ctx.globalAlpha = dim && !lit ? 0.12 : 0.85;
+    ctx.fillStyle = color(t.c);
+    ctx.beginPath(); ctx.arc(x, y, i === sel ? 6 : (lit && dim ? 3.6 : 2.6), 0, 7); ctx.fill();
+    if (i === sel){ ctx.globalAlpha=1; ctx.strokeStyle='#fff'; ctx.lineWidth=1.5; ctx.stroke(); }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function pick(mx,my){
+  let best = -1, bd = 100;
+  for (let i=0;i<T.length;i++){
+    if (focus !== null && T[i].c !== focus) continue;
+    const [x,y] = px(T[i]), d = (x-mx)**2 + (y-my)**2;
+    if (d < bd){ bd = d; best = i; }
+  }
+  return best;
+}
+
+let drag = null;
+cv.addEventListener('mousedown', e => drag = {x:e.clientX, y:e.clientY, moved:0, vx:view.x, vy:view.y});
+addEventListener('mouseup', e => {
+  if (drag && drag.moved < 4){
+    const b = cv.getBoundingClientRect(), i = pick(e.clientX-b.left, e.clientY-b.top);
+    if (i>=0) open(i);
+  }
+  drag = null;
+});
+cv.addEventListener('mousemove', e => {
+  const b = cv.getBoundingClientRect(), mx = e.clientX-b.left, my = e.clientY-b.top;
+  if (drag){
+    drag.moved += Math.abs(e.movementX) + Math.abs(e.movementY);
+    view.x = drag.vx - (e.clientX-drag.x)/(view.z*cv.clientWidth*0.9);
+    view.y = drag.vy - (e.clientY-drag.y)/(view.z*cv.clientHeight*0.9);
+    return draw();
+  }
+  const i = pick(mx,my);
+  if (i !== hov){ hov = i; draw(); }
+  if (i >= 0){
+    const t = T[i];
+    tip.style.display = 'block'; tip.style.left = (e.clientX+14)+'px'; tip.style.top = (e.clientY+14)+'px';
+    tip.innerHTML = `<b>${esc(t.n)}</b><br><span style="color:var(--dim)">${esc(t.g[0][0])} &middot; ${mmss(t.s)}</span>`;
+  } else tip.style.display = 'none';
+});
+cv.addEventListener('mouseleave', () => tip.style.display='none');
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  const b = cv.getBoundingClientRect(), f = Math.exp(-e.deltaY*0.0016);
+  const ax = (e.clientX-b.left - cv.clientWidth*0.05)/(view.z*cv.clientWidth*0.9) + view.x;
+  const ay = (e.clientY-b.top - cv.clientHeight*0.05)/(view.z*cv.clientHeight*0.9) + view.y;
+  view.z *= f; view.x = ax - (ax-view.x)/f; view.y = ay - (ay-view.y)/f;
+  draw();
+}, {passive:false});
+
+// ---- panels -------------------------------------------------------------
+function open(i){
+  sel = i; const t = T[i];
+  document.getElementById('sel').innerHTML =
+    `<div class="name">${esc(t.n)}</div><div class="path">${esc(t.r)} &middot; ${mmss(t.s)}</div>
+     <audio controls autoplay preload="none" src="${url(t.r)}"></audio>
+     <div>${t.g.map(g=>`<span class="tag">${esc(g[0])} ${Math.round(g[1]*100)}%</span>`).join('')}</div>
+     <div class="tag" style="border-color:${color(t.c)}">${esc(C.find(c=>c.id===t.c)?.name || '?')}</div>`;
+  document.getElementById('nbh').style.display = '';
+  document.getElementById('nbs').innerHTML = t.k.map((j,r) =>
+    `<div class="nb" data-i="${j}"><b>${r+1}</b><span>${esc(T[j].n)}</span></div>`).join('');
+  draw();
+}
+document.getElementById('nbs').onclick = e => { const n = e.target.closest('.nb'); if (n) open(+n.dataset.i); };
+
+document.getElementById('clusters').onclick = e => {
+  const r = e.target.closest('.row'); if (!r) return;
+  const c = r.dataset.c === 'all' ? null : +r.dataset.c;
+  focus = focus === c ? null : c;
+  document.querySelectorAll('.row').forEach(x => x.classList.toggle('on', focus !== null && +x.dataset.c === focus));
+  draw();
+};
+
+document.getElementById('q').oninput = e => {
+  const q = e.target.value.trim().toLowerCase();
+  searching = q.length > 0;
+  hits = new Set();
+  if (searching) T.forEach((t,i) => { if (t.n.toLowerCase().includes(q)) hits.add(i); });
+  draw();
+};
+</script>

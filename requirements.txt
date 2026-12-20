@@ -1,0 +1,5 @@
+numpy
+scikit-learn
+mutagen
+torch
+transformers>=4.40
